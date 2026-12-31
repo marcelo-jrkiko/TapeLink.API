@@ -1,0 +1,15 @@
+# Copy to /etc/msl2024.conf (chmod 600) or pass the same keys as environment variables.
+MSL_HOST=192.172.1.172
+MSL_PORT=80
+MSL_PROTOCOL=http
+MSL_USER_LEVEL=3
+MSL_PASSWORD=CHANGE_ME
+MSL_TIMEOUT=15
+MSL_VERIFY_SSL=false
+# Verification polling after a power request
+MSL_POLL_INTERVAL=2
+MSL_POLL_TIMEOUT=30
+# Optional log file (never contains passwords or cookies)
+#MSL_LOG_FILE=/var/log/msl2024.log
+# RMI page with the System Status table (path may differ per firmware)
+#MSL_STATUS_PAGE=/left.ssi

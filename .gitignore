@@ -1,0 +1,25 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+build/
+dist/
+
+# Tests
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Secrets and local state
+.env
+users.json
+data/
+msl2024.conf
+*.log
+
+# IDE / OS
+.idea/
+.vscode/
+.DS_Store
