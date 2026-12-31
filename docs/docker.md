@@ -14,11 +14,11 @@ Runtime defaults:
 |---|---|
 | Working directory | `/srv` |
 | Port | `8000` |
-| Volume | `/data` (user store, `USERS_FILE=/data/users.json`) |
+| Volume | `/data` (user store `USERS_FILE=/data/users.json`, library definitions `LIBRARIES_FILE=/data/libraries.json`) |
 | Command | `uvicorn app.main:app --host 0.0.0.0 --port 8000` |
 | User | root (needed to open `/dev/sg*` and `/dev/st*` unless device permissions are adjusted) |
 
-`.dockerignore` excludes `tests/`, `.env`, caches and `data/`, so no secrets are baked into the image.
+`.dockerignore` excludes `tests/`, `.env`, `libraries.json`, caches and `data/`, so no secrets are baked into the image.
 
 ## Build
 
@@ -27,6 +27,8 @@ docker build -t tapelink-api .
 ```
 
 ## Run with the simulated library
+
+With no `libraries.json`, `MOCK_LIBRARY=true` creates one simulated (`mock`) library with the key `default`. To simulate several, or to mix them with real ones, define them in `libraries.json` with `"type": "mock"`:
 
 ```bash
 docker run -d --name tapelink-api -p 8000:8000 \
@@ -37,31 +39,46 @@ docker run -d --name tapelink-api -p 8000:8000 \
   tapelink-api
 ```
 
-## Run with a real library
+Its endpoints are under `/api/libraries/default/`.
 
-Pass the changer (and the tape drive, so the in-use check can inspect it) into the container:
+## Run with real libraries
+
+1. Write `libraries.json` (template: `libraries.example.json`) and put it in the data volume, or mount it:
+
+```json
+{
+  "libraries": {
+    "main": {
+      "type": "msl2024",
+      "changer_device": "/dev/sg3",
+      "tape_devices": ["/dev/nst0", "/dev/sg2"],
+      "management": {"host": "192.172.1.172", "password": "env:MAIN_RMI_PASSWORD"}
+    }
+  }
+}
+```
+
+2. Pass each library's changer and tape drive devices into the container, so `mtx` and the in-use check can use them:
 
 ```bash
 docker run -d --name tapelink-api -p 8000:8000 \
   --device /dev/sg3 --device /dev/nst0 --device /dev/sg2 \
-  -e MOCK_LIBRARY=false \
-  -e CHANGER_DEVICE=/dev/sg3 \
   -e JWT_SECRET="$(openssl rand -hex 32)" \
-  -e MSL_HOST=192.172.1.172 \
-  -e MSL_PASSWORD='<rmi password>' \
+  -e MAIN_RMI_PASSWORD='<rmi password>' \
+  -v /etc/tapelink/libraries.json:/data/libraries.json:ro \
   -v tapelink-data:/data \
   tapelink-api
 ```
 
-Find the device names on the host with `lsscsi -g`. The container must be able to reach `MSL_HOST` over the network.
+The image reads `/data/libraries.json`. To keep the file elsewhere, set `-e LIBRARIES_FILE=<path>` and mount it there.
+
+Find the device names on the host with `lsscsi -g`. The container must be able to reach every library's management host over the network. Add one `--device` set per library.
 
 Limit to what you need: the power-off safety check runs `fuser` inside the container, so it only sees processes in the container's PID namespace. If the tape drive is used by a backup job running on the host, `fuser` in the container will not see it. Either run with `--pid=host` (grants visibility into all host processes; weigh the exposure) or rely on the library activity check and avoid powering off during backups.
 
-Alternatively, mount a config file instead of environment variables:
+Set `tape_devices` per library when the container sees several drives, so each power-off check inspects only its own library's drive.
 
-```bash
--v /etc/msl2024.conf:/etc/msl2024.conf:ro
-```
+For a single library you can still use the legacy `MSL_*` variables or a mounted `/etc/msl2024.conf` (`-v /etc/msl2024.conf:/etc/msl2024.conf:ro`), with `-e MOCK_LIBRARY=false -e CHANGER_DEVICE=/dev/sg3`.
 
 ## Docker Compose
 
@@ -78,13 +95,11 @@ services:
       - /dev/nst0:/dev/nst0
       - /dev/sg2:/dev/sg2
     environment:
-      MOCK_LIBRARY: "false"
-      CHANGER_DEVICE: /dev/sg3
       JWT_SECRET: ${JWT_SECRET}
-      MSL_HOST: 192.172.1.172
-      MSL_PASSWORD: ${MSL_PASSWORD}
+      MAIN_RMI_PASSWORD: ${MAIN_RMI_PASSWORD}
     volumes:
       - tapelink-data:/data
+      - ./libraries.json:/data/libraries.json:ro
 volumes:
   tapelink-data:
 ```
@@ -92,8 +107,10 @@ volumes:
 ## Managing users in a container
 
 ```bash
-docker exec -it tapelink-api ./tapelib users add alice --role admin
+docker exec -it tapelink-api ./tapelib users add alice --access main
 docker exec tapelink-api ./tapelib users list
+docker exec tapelink-api ./tapelib users token create alice --name backup-job
+docker exec tapelink-api ./tapelib libraries list
 ```
 
 The first admin is created automatically. With no `ADMIN_PASSWORD`, read the generated password from `docker logs tapelink-api`.
@@ -109,6 +126,6 @@ docker run ... --health-cmd "python -c \"import urllib.request as u; u.urlopen('
 
 ## Notes
 
-- Run a single replica. Status caching, the operation log and the power lock live in process memory.
+- Run a single replica. Status caching, the operation log and the power locks live in process memory.
 - The API serves plain HTTP. Put it behind a TLS-terminating reverse proxy.
 - Persist `/data`, or users are recreated on each new container.

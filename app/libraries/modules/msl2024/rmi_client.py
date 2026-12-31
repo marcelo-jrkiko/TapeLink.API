@@ -1,52 +1,27 @@
-"""RMI HTTP clients: the real MSL2024 client and an in-memory mock."""
+"""HTTP client of the MSL2024 RMI (Remote Management Interface)."""
 from __future__ import annotations
 
 import logging
 import re
-import threading
 import time
-from abc import ABC, abstractmethod
 from typing import Optional
 
 import requests
 
-from .errors import (
+from ...errors import (
     AuthenticationError, LibraryUnavailable, RmiProtocolError,
     SessionExpired, UnsupportedDriveError,
 )
+from ...power.client import ManagementClient
 from .parser import parse_drive_config, parse_frame_sources, parse_system_status
-from .settings import RmiSettings
+from .settings import Msl2024Settings
 
 log = logging.getLogger("tapelib.power")
 
 
-class RmiClient(ABC):
-    """What the controller needs from the library."""
-
-    @abstractmethod
-    def login(self) -> None: ...
-
-    @abstractmethod
-    def read_configured_power(self, drive: int) -> bool:
-        """Checkbox state in /drive_config.ssi (configured, not necessarily physical, state)."""
-
-    @abstractmethod
-    def submit_configured_power(self, drive: int, on: bool) -> None: ...
-
-    def read_actual_power(self, drive: int) -> str:
-        """No RMI page for the physical state has been identified: never claim ON/OFF."""
-        return "unknown"
-
-    @abstractmethod
-    def read_system_status(self) -> dict:
-        """Parsed System Status page (see parser.parse_system_status)."""
-
-    def close(self) -> None:
-        pass
-
-
-class Msl2024Client(RmiClient):
+class Msl2024RmiClient(ManagementClient):
     """HTTP client for the MSL2024 RMI (firmware 6.40 captures)."""
+    MODEL_LABEL = "MSL2024"
 
     LOGIN_PAGE = "/login.ssi"
     LOGIN_ACTION = "/RMULogin"
@@ -59,7 +34,7 @@ class Msl2024Client(RmiClient):
     _JS_LOCATION = re.compile(r"""(?<![\w.])location(?:\.href)?\s*=\s*["']([\w.\-]+\.ssi)["']""", re.I)
     BODY_LOG_LIMIT = 50000      # max response-body characters written to the debug log
 
-    def __init__(self, settings: RmiSettings, session: Optional[requests.Session] = None):
+    def __init__(self, settings: Msl2024Settings, session: Optional[requests.Session] = None):
         self.s = settings
         self._http = session or requests.Session()   # cookies live only in this object
         self._logged_in = False
@@ -203,42 +178,3 @@ class Msl2024Client(RmiClient):
     def close(self) -> None:
         self._http.close()
         self._logged_in = False
-
-
-class MockRmiClient(RmiClient):
-    """In-memory stand-in used with the simulated library."""
-
-    def __init__(self, drives: int = 1, initial: bool = True):
-        self._state = {n: initial for n in range(1, drives + 1)}
-        self._lock = threading.Lock()
-
-    def login(self) -> None:
-        pass
-
-    def read_configured_power(self, drive: int) -> bool:
-        with self._lock:
-            if drive not in self._state:
-                raise UnsupportedDriveError(f"Drive {drive} does not exist")
-            return self._state[drive]
-
-    def read_system_status(self) -> dict:
-        from datetime import datetime
-        now = datetime.now()
-        return {
-            "updated": now.strftime("%A,%m/%d/%Y %H:%M:%S"),
-            "status": {"text": "Ready", "level": "ok", "messages": []},
-            "drives": [{"drive": n, "text": "Ready" if on else "Powered off",
-                        "level": "ok" if on else "warning", "messages": []}
-                       for n, on in sorted(self._state.items())],
-            "slots": {"free": 4, "total": 23},
-            "mailslot": {"text": "Closed", "level": None, "messages": []},
-            "library_time": {"text": now.strftime("%m/%d/%y %H:%M"), "level": None,
-                             "messages": [{"level": "warning", "text": "Timeserver not available!"}]},
-            "other": {},
-        }
-
-    def submit_configured_power(self, drive: int, on: bool) -> None:
-        with self._lock:
-            if drive not in self._state:
-                raise UnsupportedDriveError(f"Drive {drive} does not exist")
-            self._state[drive] = on

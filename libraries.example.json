@@ -1,0 +1,21 @@
+{
+  "libraries": {
+    "main": {
+      "type": "msl2024",
+      "name": "Main MSL2024",
+      "changer_device": "/dev/sg3",
+      "tape_devices": ["/dev/nst0", "/dev/sg2"],
+      "management": {
+        "interface": "rmi",
+        "host": "192.172.1.172",
+        "password": "env:MAIN_RMI_PASSWORD"
+      }
+    },
+    "demo": {
+      "type": "mock",
+      "name": "Simulated library",
+      "slots": 24,
+      "generation": 5
+    }
+  }
+}

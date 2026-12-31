@@ -1,11 +1,11 @@
 import random
 import pytest
-from app.devices.base import LibraryError
-from app.devices.mock import MockTapeLibrary
+from app.libraries.errors import LibraryError
+from app.libraries.modules.mock import MockChanger
 
 
 def lib():
-    m = MockTapeLibrary(rng=random.Random(1))
+    m = MockChanger(rng=random.Random(1))
     m.slots = {i: None for i in range(1, 25)}
     m.slots[1], m.slots[2] = "KRS001L5", "KRS002L5"
     m.drive_tape = m.drive_source = None
@@ -59,7 +59,7 @@ def test_busy_drive_waits_two_ops_then_unloads():
 
 
 def test_random_operations_never_raise():
-    m = MockTapeLibrary(rng=random.Random(3))
+    m = MockChanger(rng=random.Random(3))
     for _ in range(500):
         m.random_operation()
     assert m.tape_count() > 0

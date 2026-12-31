@@ -7,12 +7,12 @@ import sys
 from typing import Sequence
 
 from .base import CliContext, Command
-from .commands import DriveCommand, PowerCommand, StatusCommand, UsersCommand
+from .commands import DriveCommand, LibrariesCommand, PowerCommand, StatusCommand, UsersCommand
 
 
 class CliApp:
     def __init__(self, commands: Sequence[Command] | None = None):
-        self.commands = list(commands or [UsersCommand(), PowerCommand(), DriveCommand(), StatusCommand()])
+        self.commands = list(commands or [UsersCommand(), LibrariesCommand(), PowerCommand(), DriveCommand(), StatusCommand()])
 
     def build_parser(self) -> argparse.ArgumentParser:
         # --json is accepted both before and after the command name.

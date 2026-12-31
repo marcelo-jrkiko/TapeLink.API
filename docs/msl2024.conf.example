@@ -1,4 +1,7 @@
+# LEGACY single-library settings (used when no libraries.json exists, see docs/configuration.md).
 # Copy to /etc/msl2024.conf (chmod 600) or pass the same keys as environment variables.
+# Optional drive number -> RMI field mapping
+#MSL_DRIVE_FIELDS=1=PWR_ON_0
 MSL_HOST=192.172.1.172
 MSL_PORT=80
 MSL_PROTOCOL=http

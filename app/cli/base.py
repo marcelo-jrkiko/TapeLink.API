@@ -20,8 +20,20 @@ class CliContext:
     err: TextIO = field(default_factory=lambda: sys.stderr)
     stdin: TextIO = field(default_factory=lambda: sys.stdin)
     prompt_password: Callable[[str], str] = getpass.getpass
-    # Built lazily so user commands never need the library settings.
-    controller_factory: Callable[[], Any] | None = None
+    # Built lazily so user commands never need the library settings. Tests inject a manager.
+    manager: Any = None
+
+    def connector(self, key: str | None):
+        """Connector for `--library KEY`. Without a key, the only configured library."""
+        from ..libraries import LibraryManager
+        from ..libraries.errors import InvalidArguments
+        if self.manager is None:
+            self.manager = LibraryManager.from_config()
+        key = key or self.manager.default_key()
+        if key is None:
+            raise InvalidArguments(
+                f"Several libraries are configured: choose one with --library KEY ({', '.join(self.manager.keys())})")
+        return self.manager.get(key)
 
     def emit(self, data: dict, text: str | None = None) -> None:
         """Print `data` as JSON in --json mode, otherwise `text`."""

@@ -1,4 +1,4 @@
-"""Simulated tape library: 1 drive, 24 slots, LTO-5 cartridges.
+"""Simulated medium changer: 1 drive, 24 slots, LTO-5 cartridges.
 
 State changes every `interval` seconds through a random operation, driven by a
 background thread (start()/stop()). Operations can also be called directly.
@@ -10,13 +10,15 @@ import time
 from collections import deque
 from typing import Optional
 
-from .base import LibraryDevice, LibraryError, tape_info
+from ...errors import LibraryError
+from ...inventory.base import ChangerDevice, tape_info
 
 log = logging.getLogger("tapelib.mock")
 
-SLOT_COUNT = 24
-DRIVE_COUNT = 1
-GENERATION = 5
+DEFAULT_SLOTS = 24
+DEFAULT_GENERATION = 5
+DEFAULT_PREFIX = "KRS"
+MAX_SLOTS = 500      # barcodes have 3 digits
 OPERATIONS = ("move_to_slot", "move_to_drive", "unload_drive", "inventory", "drive_activity")
 
 
@@ -27,13 +29,20 @@ def _now() -> str:
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
 
 
-class MockTapeLibrary(LibraryDevice):
+class MockChanger(ChangerDevice):
     mock = True
 
     def __init__(self, device: str = "/dev/mock-changer", interval: float = 30.0,
-                 rng: Optional[random.Random] = None):
+                 rng: Optional[random.Random] = None, slots: int = DEFAULT_SLOTS,
+                 generation: int = DEFAULT_GENERATION, barcode_prefix: str = DEFAULT_PREFIX):
+        """`interval <= 0` disables the background thread (operations then only run when called)."""
+        if not 1 <= slots <= MAX_SLOTS:
+            raise ValueError(f"slots must be between 1 and {MAX_SLOTS}")
+        if not 1 <= generation <= 9:
+            raise ValueError("generation must be between 1 and 9")
         self.device = device
         self.interval = interval
+        self.slot_count, self.generation, self.prefix = slots, generation, barcode_prefix
         self.rng = rng or random.Random()
         self._lock = threading.RLock()
         self._stop = threading.Event()
@@ -49,7 +58,9 @@ class MockTapeLibrary(LibraryDevice):
 
     # ---- helpers -------------------------------------------------------
     def _log(self, op: str, message: str) -> None:
-        self.operations.appendleft({"at": _now(), "operation": op, "message": message})
+        known = [b for b in [*self.slots.values(), self.drive_tape] if b]
+        self.operations.appendleft({"at": _now(), "operation": op, "message": message,
+                                    "barcodes": [b for b in known if b in message]})
         log.info("mock library: %s", message)
 
     def tape_count(self) -> int:
@@ -63,16 +74,16 @@ class MockTapeLibrary(LibraryDevice):
 
     def _new_barcodes(self, n: int) -> list:
         nums = self.rng.sample(range(1, 1000), n)
-        return [f"KRS{num:03d}L{GENERATION}" for num in nums]
+        return [f"{self.prefix}{num:03d}L{self.generation}" for num in nums]
 
     # ---- operations ----------------------------------------------------
     def inventory(self, log_it: bool = True) -> None:
         """Regenerate a random set of tapes (drive included)."""
         with self._lock:
-            count = self.rng.randint(8, SLOT_COUNT)
+            count = self.rng.randint(max(1, self.slot_count // 3), self.slot_count)
             barcodes = self._new_barcodes(count)
-            positions = self.rng.sample(range(1, SLOT_COUNT + 1), count)
-            self.slots = {i: None for i in range(1, SLOT_COUNT + 1)}
+            positions = self.rng.sample(range(1, self.slot_count + 1), count)
+            self.slots = {i: None for i in range(1, self.slot_count + 1)}
             for pos, code in zip(positions, barcodes):
                 self.slots[pos] = code
             self.drive_tape = None
@@ -224,7 +235,7 @@ class MockTapeLibrary(LibraryDevice):
 
     # ---- lifecycle -----------------------------------------------------
     def start(self) -> None:
-        if self._thread and self._thread.is_alive():
+        if self.interval <= 0 or (self._thread and self._thread.is_alive()):
             return
         self._stop.clear()
         self._thread = threading.Thread(target=self._run, name="mock-library", daemon=True)

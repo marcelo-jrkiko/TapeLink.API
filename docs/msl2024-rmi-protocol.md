@@ -1,3 +1,5 @@
+> Design and protocol notes for the RMI client of the `msl2024` module (`app/libraries/modules/msl2024/`). The module itself is described in [modules/msl2024.md](modules/msl2024.md). This document predates the multi-library architecture and still describes the original standalone CLI.
+
 # Project: HPE MSL2024 Linux Drive Power Controller
 
 ## 1. Objective

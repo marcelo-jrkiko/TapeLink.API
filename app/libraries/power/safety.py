@@ -53,11 +53,18 @@ class TapeDevices:
 class LinuxTapeUsageCheck(UsageCheck):
     """Finds the tape device (sysfs, lsscsi fallback), then fuser and sg_turs."""
 
-    def __init__(self, runner: Runner = run_command, sysfs: str = "/sys/class", dev: str = "/dev"):
-        self.run, self.sysfs, self.dev = runner, sysfs, dev
+    def __init__(self, runner: Runner = run_command, sysfs: str = "/sys/class", dev: str = "/dev",
+                 devices: Optional[list[str]] = None):
+        """`devices`: device paths of this library's drive (e.g. /dev/nst0, /dev/sg2). When omitted,
+        every tape device found on the machine is inspected."""
+        self.run, self.sysfs, self.dev, self.devices = runner, sysfs, dev, devices
 
     def discover(self) -> TapeDevices:
         found = TapeDevices()
+        if self.devices:
+            for path in self.devices:
+                (found.generic if re.search(r"/sg\d+$", path) else found.tape).append(path)
+            return found
         for path in sorted(glob.glob(f"{self.sysfs}/scsi_tape/*")):
             name = os.path.basename(path)
             if re.fullmatch(r"n?st\d+", name):          # skip st0l/st0m/st0a density aliases

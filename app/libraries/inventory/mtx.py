@@ -2,7 +2,8 @@
 import re
 import subprocess
 
-from .base import LibraryBusy, LibraryDevice, LibraryError, tape_info
+from ..errors import LibraryBusy, LibraryError
+from .base import ChangerDevice, tape_info
 
 _TAG = re.compile(r"VolumeTag\s*=\s*(\S+)")
 _SLOT = re.compile(r"^\s*Storage Element (\d+)(\s+IMPORT/EXPORT)?\s*:\s*(Full|Empty)\b(.*)$")
@@ -46,7 +47,7 @@ def parse_mtx_status(text: str) -> dict:
     return {"device": header.get("device"), "drives": drives, "slots": slots}
 
 
-class RealTapeLibrary(LibraryDevice):
+class MtxChanger(ChangerDevice):
     mock = False
 
     def __init__(self, device: str, timeout: int = 60):

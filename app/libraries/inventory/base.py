@@ -2,13 +2,7 @@ import re
 from abc import ABC, abstractmethod
 from typing import Optional
 
-
-class LibraryError(Exception):
-    pass
-
-
-class LibraryBusy(LibraryError):
-    """The changer is not ready (e.g. moving a tape); status is temporarily unavailable."""
+from ..errors import LibraryBusy, LibraryError  # noqa: F401  (re-exported)
 
 
 def tape_info(barcode: Optional[str]) -> Optional[dict]:
@@ -22,8 +16,8 @@ def tape_info(barcode: Optional[str]) -> Optional[dict]:
     }
 
 
-class LibraryDevice(ABC):
-    """A tape library. Implementations return the same status structure."""
+class ChangerDevice(ABC):
+    """A medium changer (real or simulated). Implementations return the same status structure."""
 
     mock = False
 

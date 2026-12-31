@@ -1,4 +1,4 @@
-"""Power ON / OFF workflows (PowerDriveSequence.md section 7)."""
+"""Power ON / OFF workflows (docs/msl2024-rmi-protocol.md section 7)."""
 from __future__ import annotations
 
 import logging
@@ -6,8 +6,8 @@ import time
 from dataclasses import dataclass, field
 from typing import Callable, Sequence
 
-from .client import RmiClient
-from .errors import DriveBusyError, PowerError, PowerOperationFailed, VerificationFailed
+from ..errors import DriveBusyError, PowerError, PowerOperationFailed, VerificationFailed
+from .client import ManagementClient
 from .safety import UsageCheck
 
 log = logging.getLogger("tapelib.power")
@@ -24,10 +24,11 @@ class PowerResult:
     forced: bool = False
     warnings: list[str] = field(default_factory=list)
     status: str = "success"
+    model: str = ""
 
     def to_dict(self) -> dict:
         return {
-            "library": "MSL2024",
+            "model": self.model,
             "host": self.host,
             "drive": self.drive,
             "configured_power": self.configured_power,
@@ -43,7 +44,7 @@ class PowerResult:
 class DrivePowerController:
     def __init__(
         self,
-        client: RmiClient,
+        client: ManagementClient,
         host: str,
         checks: Sequence[UsageCheck] = (),
         poll_interval: float = 2.0,
@@ -78,7 +79,7 @@ class DrivePowerController:
     def _result(self, drive: int, configured: bool, requested, **kw) -> PowerResult:
         return PowerResult(
             drive, self.host, configured, self.client.read_actual_power(drive),
-            requested=requested, **kw,
+            requested=requested, model=self.client.MODEL_LABEL, **kw,
         )
 
     def _set(self, drive: int, on: bool, force: bool) -> PowerResult:

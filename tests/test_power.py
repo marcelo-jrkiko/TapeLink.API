@@ -1,24 +1,22 @@
 import io
 import json
-import os
 
-os.environ.setdefault("USERS_FILE", "/tmp/tapelib-test-users.json")
-os.environ.setdefault("MOCK_LIBRARY", "true")
-os.environ.setdefault("ADMIN_PASSWORD", "secret")
+import pytest
+import requests
 
-import pytest  # noqa: E402
-import requests  # noqa: E402
-
-from app.cli import CliApp  # noqa: E402
-from app.cli.base import CliContext  # noqa: E402
-from app.power import DrivePowerController, MockRmiClient, Msl2024Client, RmiSettings  # noqa: E402
-from app.power.errors import (  # noqa: E402
+from app.cli import CliApp
+from app.cli.base import CliContext
+from app.libraries import LibraryManager
+from app.libraries.errors import (
     AuthenticationError, ConfigurationError, DriveBusyError, LibraryUnavailable, UnsupportedDriveError,
     VerificationFailed,
 )
-from app.power.parser import parse_drive_config  # noqa: E402
-from app.power.safety import CommandResult, LinuxTapeUsageCheck, UsageCheck, UsageReport  # noqa: E402
-
+from app.libraries.modules.msl2024 import Msl2024Connector, Msl2024RmiClient, Msl2024Settings
+from app.libraries.modules.msl2024.parser import parse_drive_config
+from app.libraries.inventory import InventoryService
+from app.libraries.modules.mock import MockChanger
+from app.libraries.power import DrivePowerController, PowerService
+from app.libraries.power.safety import CommandResult, LinuxTapeUsageCheck, UsageCheck, UsageReport
 
 # ---------- fake RMI server ----------
 class Resp:
@@ -79,11 +77,11 @@ class FakeSession:
 
 
 def settings(**kw):
-    return RmiSettings(host="192.0.2.1", password="pw", **kw)
+    return Msl2024Settings(host="192.0.2.1", password="pw", **kw)
 
 
 def controller(session, checks=(), timeout=0.0):
-    client = Msl2024Client(settings(), session)
+    client = Msl2024RmiClient(settings(), session)
     return DrivePowerController(client, "192.0.2.1", checks, poll_interval=0, poll_timeout=timeout, sleep=lambda s: None)
 
 
@@ -108,16 +106,28 @@ def test_parser_checked_attribute_variants():
     assert parse_drive_config('<input type="checkbox" name="PWR_ON_0">').checkboxes["PWR_ON_0"] is False
 
 
-def test_settings_file_and_env_override(tmp_path):
+def test_legacy_settings_file_and_env_override(tmp_path):
     f = tmp_path / "msl.conf"
     f.write_text("# c\nMSL_HOST=10.0.0.5\nMSL_PASSWORD=abc\nMSL_TIMEOUT=7\nMSL_VERIFY_SSL=false\n")
-    s = RmiSettings.load(str(f), env={"MSL_TIMEOUT": "9"})
+    s = Msl2024Settings.load_legacy(str(f), env={"MSL_TIMEOUT": "9"})
     assert (s.host, s.timeout, s.base_url) == ("10.0.0.5", 9.0, "http://10.0.0.5:80")
     assert "abc" not in repr(s)
     with pytest.raises(ConfigurationError):
-        RmiSettings.load(str(tmp_path / "missing"), env={})
+        Msl2024Settings.load_legacy(str(tmp_path / "missing"), env={})
     with pytest.raises(UnsupportedDriveError):
         s.field_for(2)
+
+
+def test_settings_from_mapping():
+    s = Msl2024Settings.from_mapping({"host": "h", "password": "x", "protocol": "https", "verify_ssl": "true",
+                                      "drive_fields": {"1": "A", "2": "B"}, "status_page": "/s.ssi"})
+    assert (s.port, s.verify_ssl, s.status_page) == (443, True, "/s.ssi") and dict(s.drive_fields) == {1: "A", 2: "B"}
+    assert "x" not in str(s.public())
+    for bad in ({"password": "x"}, {"host": "h"}, {"host": "h", "password": "x", "protocol": "ftp"},
+                {"host": "h", "password": "x", "timeout": "abc"}):
+        with pytest.raises(ConfigurationError):
+            Msl2024Settings.from_mapping(bad)
+    assert dict(Msl2024Settings.from_mapping({"host": "h", "password": "x", "drive_fields": "1=X, 3=Z"}).drive_fields) == {1: "X", 3: "Z"}
 
 
 # ---------- client / controller ----------
@@ -231,11 +241,22 @@ def test_linux_check_no_device_is_warning(tmp_path):
 
 
 # ---------- CLI ----------
-def run_cli(argv, sess=None, checks=(), stdin=""):
+def connector(sess, checks=(), key="main"):
+    """MSL2024 connector whose RMI client talks to a fake session."""
+    from app.libraries.power.safety import LibraryActivityCheck
+    c = Msl2024Connector.__new__(Msl2024Connector)
+    inv = InventoryService(MockChanger("mock"))
+    service = PowerService(lambda: Msl2024RmiClient(settings(), sess), "192.0.2.1",
+                           controller_builder=lambda drive: controller(sess, checks))
+    Msl2024Connector.__init__(c, key, "Test", inv, service)
+    return c
+
+
+def run_cli(argv, sess=None, checks=(), stdin="", connectors=None):
     out, err = io.StringIO(), io.StringIO()
     sess = sess or FakeSession()
     ctx = CliContext(out=out, err=err, stdin=io.StringIO(stdin),
-                     controller_factory=lambda: controller(sess, checks))
+                     manager=LibraryManager.with_connectors(connectors or [connector(sess, checks)]))
     code = CliApp().run(argv, ctx)
     return code, out.getvalue(), err.getvalue(), sess
 
@@ -266,7 +287,7 @@ def test_cli_users(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "USERS_FILE", str(tmp_path / "u.json"))
     assert run_cli(["users", "add", "bob", "--role", "admin", "--password-stdin"], stdin="pw1\n")[0] == 0
     code, out, _, _ = run_cli(["users", "list", "--json"])
-    assert json.loads(out)["users"] == [{"username": "bob", "role": "admin"}]
+    assert json.loads(out)["users"] == [{"username": "bob", "role": "admin", "access": {}, "api_tokens": 0}]
     assert run_cli(["users", "remove", "bob"])[0] == 0
     assert run_cli(["users", "remove", "bob"])[0] == 1
 
@@ -275,22 +296,22 @@ def test_cli_users(tmp_path, monkeypatch):
 def test_api_power_mock():
     from fastapi.testclient import TestClient
     from app.main import app
-
     with TestClient(app) as c:
-        assert c.get("/api/drives/1/power").status_code == 401
+        assert c.get("/api/libraries/default/drives/1/power").status_code == 401
         t = c.post("/api/auth/login", json={"username": "admin", "password": "secret"}).json()["access_token"]
         h = {"Authorization": "Bearer " + t}
-        assert c.get("/api/drives/1/power", headers=h).json()["configured_power"] is True
-        r = c.post("/api/drives/1/power", json={"state": "off"}, headers=h)
-        assert r.status_code == 200 and r.json()["configured_power"] is False
-        assert c.get("/api/drives/1/power", headers=h).json()["configured_power"] is False
-        assert c.post("/api/drives/1/power", json={"state": "on"}, headers=h).json()["configured_power"] is True
-        assert c.get("/api/drives/2/power", headers=h).status_code == 404
-        assert c.post("/api/drives/1/power", json={"state": "x"}, headers=h).status_code == 422
+        p = "/api/libraries/default/drives/%d/power"
+        assert c.get(p % 1, headers=h).json()["configured_power"] is True
+        r = c.post(p % 1, json={"state": "off"}, headers=h)
+        assert r.status_code == 200 and r.json()["configured_power"] is False and r.json()["library"] == "default"
+        assert c.get(p % 1, headers=h).json()["configured_power"] is False
+        assert c.post(p % 1, json={"state": "on"}, headers=h).json()["configured_power"] is True
+        assert c.get(p % 2, headers=h).status_code == 404
+        assert c.post(p % 1, json={"state": "x"}, headers=h).status_code == 422
         from app import users
-        users.set_user("plain", "pw", "user")
+        users.set_user("plain", "pw", "user", {"default": ["*"]})
         t2 = c.post("/api/auth/login", json={"username": "plain", "password": "pw"}).json()["access_token"]
-        assert c.post("/api/drives/1/power", json={"state": "off"}, headers={"Authorization": "Bearer " + t2}).status_code == 403
+        assert c.post(p % 1, json={"state": "off"}, headers={"Authorization": "Bearer " + t2}).status_code == 403
 
 
 # ---------- system status page ----------
@@ -306,7 +327,7 @@ STATUS_HTML = """<table class="dataTable"><tbody><tr class="captionRow"><th cols
 
 
 def test_parse_system_status():
-    from app.power.parser import parse_system_status
+    from app.libraries.modules.msl2024.parser import parse_system_status
     d = parse_system_status(STATUS_HTML)
     assert d["found"] and d["updated"] == "Friday,12/18/2026 23:18:50"
     assert (d["status"]["text"], d["status"]["level"]) == ("Ready", "ok")
@@ -323,9 +344,9 @@ def test_status_endpoint():
     from fastapi.testclient import TestClient
     from app.main import app
     with TestClient(app) as c:
-        assert c.get("/api/library/status").status_code == 401
+        assert c.get("/api/libraries/default/status").status_code == 401
         t = c.post("/api/auth/login", json={"username": "admin", "password": "secret"}).json()["access_token"]
-        r = c.get("/api/library/status", headers={"Authorization": "Bearer " + t})
+        r = c.get("/api/libraries/default/status", headers={"Authorization": "Bearer " + t})
         assert r.status_code == 200
         assert r.json()["status"]["text"] == "Ready" and r.json()["drives"][0]["drive"] == 1
 
@@ -359,7 +380,7 @@ def test_cli_verbose_debug_log():
 
 
 def test_parse_frame_sources():
-    from app.power.parser import parse_frame_sources
+    from app.libraries.modules.msl2024.parser import parse_frame_sources
     html = ('<FRAMESET><FRAME name="header" src="header.ssi"><FRAME name="left" noresize src="left.ssi" target="main">'
             '<FRAME name="main" src="loader_information.ssi"><FRAME src="left.ssi"></FRAMESET>')
     assert parse_frame_sources(html) == ["header.ssi", "left.ssi", "loader_information.ssi"]
@@ -379,7 +400,7 @@ LEFT_SSI_HTML = """<html><head><script>var x = "<tr><td>a</td></tr>";</script></
 
 
 def test_parse_system_status_real_left_ssi():
-    from app.power.parser import parse_system_status
+    from app.libraries.modules.msl2024.parser import parse_system_status
     d = parse_system_status(LEFT_SSI_HTML)
     assert d["found"]
     assert d["updated"] == "Friday,12/18/2026 23:54:31"
@@ -391,7 +412,7 @@ def test_parse_system_status_real_left_ssi():
 
 
 def test_parse_frame_sources_iframe():
-    from app.power.parser import parse_frame_sources
+    from app.libraries.modules.msl2024.parser import parse_frame_sources
     assert parse_frame_sources('<body><IFRAME id="x" src=\'left.ssi\'></IFRAME></body>') == ["left.ssi"]
 
 
@@ -409,7 +430,7 @@ def test_cli_verbose_logs_response_bodies_even_with_log_file(tmp_path, monkeypat
 
 def test_login_sets_cookie_checks_and_detects_logout_redirect():
     sess = FakeSession()
-    Msl2024Client(settings(), sess).login()
+    Msl2024RmiClient(settings(), sess).login()
     assert sess.logged_in and sess.cookies.get("cockiecheck3") == "testcookie3"
     assert sess.cookies.get("RMU_LOGIN") == "9999" and ("GET", "/loginlevel3.ssi") in sess.calls
 
@@ -420,4 +441,4 @@ def test_login_sets_cookie_checks_and_detects_logout_redirect():
                 return Resp(text="<SCRIPT>top.location.href='logout.ssi';</SCRIPT>")
             return r
     with pytest.raises(AuthenticationError):
-        Msl2024Client(settings(), Bounce(password="x")).login()
+        Msl2024RmiClient(settings(), Bounce(password="x")).login()

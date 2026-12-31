@@ -1,18 +1,12 @@
 import json
 import os
 
-os.environ["USERS_FILE"] = "/tmp/tapelib-test-users.json"
-os.environ["MOCK_LIBRARY"] = "true"
-os.environ["ADMIN_PASSWORD"] = "secret"
-if os.path.exists(os.environ["USERS_FILE"]):
-    os.remove(os.environ["USERS_FILE"])
+import pytest
+from fastapi.testclient import TestClient
 
-from fastapi.testclient import TestClient  # noqa: E402
-
-from app.library import parse_mtx_status  # noqa: E402
-import pytest  # noqa: E402
-from app.devices.base import LibraryError  # noqa: E402
-from app.main import app  # noqa: E402
+from app.libraries.errors import LibraryError
+from app.libraries.inventory import parse_mtx_status
+from app.main import app
 
 
 def token(c):
@@ -23,20 +17,20 @@ def token(c):
 
 def test_auth_and_library():
     with TestClient(app) as c:
-        assert c.get("/api/library").status_code == 401
+        assert c.get("/api/libraries/default/inventory").status_code == 401
         assert c.post("/api/auth/login", json={"username": "admin", "password": "x"}).status_code == 401
         h = token(c)
         assert c.get("/api/auth/me", headers=h).json()["username"] == "admin"
-        lib = c.get("/api/library", headers=h).json()
+        lib = c.get("/api/libraries/default/inventory", headers=h).json()
         assert lib["mock"] is True
         assert len(lib["drives"]) == 1 and len(lib["slots"]) == 24 and lib["mailslots"] == []
         assert lib["operations"]
         tape = next(s["tape"] for s in lib["slots"] if s["full"])
         assert tape["generation"] == "LTO-5"
-        found = c.get("/api/tapes/" + tape["barcode"], headers=h).json()
+        found = c.get("/api/libraries/default/tapes/" + tape["barcode"], headers=h).json()
         assert found["barcode"] == tape["barcode"]
-        assert c.get("/api/tapes/NOPE", headers=h).status_code == 404
-        assert c.get("/api/library", headers={"Authorization": "Bearer bad"}).status_code == 401
+        assert c.get("/api/libraries/default/tapes/NOPE", headers=h).status_code == 404
+        assert c.get("/api/libraries/default/inventory", headers={"Authorization": "Bearer bad"}).status_code == 401
 
 
 def test_password_is_hashed():
@@ -58,9 +52,9 @@ def test_parser_real_format():
 
 def test_mock_library_random_operations():
     import random
-    from app.devices import MockTapeLibrary
+    from app.libraries.modules.mock import MockChanger
     for seed in range(20):
-        lib = MockTapeLibrary(rng=random.Random(seed))
+        lib = MockChanger(rng=random.Random(seed))
         for _ in range(200):
             lib.random_operation()
             st = lib.status()
@@ -76,8 +70,8 @@ def test_mock_library_random_operations():
 
 def test_mock_library_operations():
     import random
-    from app.devices import MockTapeLibrary
-    lib = MockTapeLibrary(rng=random.Random(1))
+    from app.libraries.modules.mock import MockChanger
+    lib = MockChanger(rng=random.Random(1))
     lib.drive_activity = "idle"
     if lib.drive_tape:
         lib.unload_drive()
