@@ -20,7 +20,17 @@ Runtime defaults:
 
 `.dockerignore` excludes `tests/`, `.env`, `libraries.json`, caches and `data/`, so no secrets are baked into the image.
 
-## Build
+## Get the image
+
+Images are published to GitHub Packages (GHCR) by the `Publish Docker image` workflow whenever a GitHub Release is published.
+
+```bash
+docker pull ghcr.io/marcelo-jrkiko/tapelink.api:latest
+```
+
+Release `v1.2.3` is tagged `1.2.3`, `1.2`, `1` and `latest` (pre-releases do not update `latest`). Pin a version tag in production.
+
+To build locally instead:
 
 ```bash
 docker build -t tapelink-api .
@@ -36,7 +46,7 @@ docker run -d --name tapelink-api -p 8000:8000 \
   -e ADMIN_PASSWORD=change-me \
   -e JWT_SECRET="$(openssl rand -hex 32)" \
   -v tapelink-data:/data \
-  tapelink-api
+  ghcr.io/marcelo-jrkiko/tapelink.api:latest
 ```
 
 Its endpoints are under `/api/libraries/default/`.
@@ -67,7 +77,7 @@ docker run -d --name tapelink-api -p 8000:8000 \
   -e MAIN_RMI_PASSWORD='<rmi password>' \
   -v /etc/tapelink/libraries.json:/data/libraries.json:ro \
   -v tapelink-data:/data \
-  tapelink-api
+  ghcr.io/marcelo-jrkiko/tapelink.api:latest
 ```
 
 The image reads `/data/libraries.json`. To keep the file elsewhere, set `-e LIBRARIES_FILE=<path>` and mount it there.
@@ -85,8 +95,7 @@ For a single library you can still use the legacy `MSL_*` variables or a mounted
 ```yaml
 services:
   tapelink-api:
-    build: .
-    image: tapelink-api
+    image: ghcr.io/marcelo-jrkiko/tapelink.api:latest
     restart: unless-stopped
     ports:
       - "8000:8000"

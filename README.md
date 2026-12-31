@@ -114,10 +114,11 @@ Alice can use the library `main` with all its tapes, `lab` with only tapes match
 ## Docker
 
 ```bash
-docker build -t tapelink-api .
 docker run -d -p 8000:8000 -e MOCK_LIBRARY=true -e ADMIN_PASSWORD=change-me \
-  -e JWT_SECRET="$(openssl rand -hex 32)" -v tapelink-data:/data tapelink-api
+  -e JWT_SECRET="$(openssl rand -hex 32)" -v tapelink-data:/data \
+  ghcr.io/marcelo-jrkiko/tapelink.api:latest
 ```
+Pre-built images are published to GitHub Packages on every release. To build locally instead: `docker build -t tapelink-api .`.
 
 Real hardware, `libraries.json`, Compose and caveats: [docs/docker.md](docs/docker.md).
 
